@@ -79,55 +79,16 @@ jobs:
       - name: Patch repairwheel diagnostics
         shell: pwsh
         run: |
-          $setup = Join-Path $env:RUNNER_TEMP "pw\setup.py"
-          $content = [IO.File]::ReadAllText($setup)
+          $source = Join-Path $env:RUNNER_TEMP "pw"
+          $customSetup = Join-Path $env:GITHUB_WORKSPACE "build-support\setup.py"
 
-          $oldCall = "            subprocess.call(['repairwheel', wheel_path, '-o', tmp_dir, '-l', dll_folder])"
+          Copy-Item $customSetup "$source\setup.py" -Force
 
-          $newCall = @(
-            "            result = subprocess.run("
-            "                ['repairwheel', wheel_path, '-o', tmp_dir, '-l', dll_folder],"
-            "                capture_output=True,"
-            "                text=True,"
-            "            )"
-            "            print('repairwheel stdout:', result.stdout)"
-            "            print('repairwheel stderr:', result.stderr)"
-            "            if result.returncode != 0:"
-            "                raise RuntimeError(f'repairwheel failed with exit code {result.returncode}')"
-          ) -join "`n"
-
-          if (-not $content.Contains($oldCall)) {
-            throw "Could not find original repairwheel subprocess.call() in setup.py"
-          }
-
-          $content = $content.Replace($oldCall, $newCall)
-
-          $oldNext = '            repaired_wheel = next(tmp_dir.glob("*.whl"))'
-
-          $newNext = @(
-            '            repaired_wheel = next(tmp_dir.glob("*.whl"), None)'
-            '            if repaired_wheel is None:'
-            '                raise RuntimeError("repairwheel produced no wheel")'
-          ) -join "`n"
-
-          if (-not $content.Contains($oldNext)) {
-            throw "Could not find original repaired_wheel next() in setup.py"
-          }
-
-          $content = $content.Replace($oldNext, $newNext)
-
-          [IO.File]::WriteAllText(
-            $setup,
-            $content,
-            [Text.UTF8Encoding]::new($false)
-          )
-
-          python -m py_compile $setup
+          python -m py_compile "$source\setup.py"
           if ($LASTEXITCODE -ne 0) {
-            throw "Patched setup.py has invalid Python syntax"
+            throw "Custom setup.py syntax validation failed"
           }
 
-          Select-String -Path $setup -Pattern "def repair_wheel|subprocess.run|repairwheel stdout|repaired_wheel = next" -Context 1,2
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
