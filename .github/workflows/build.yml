@@ -19,7 +19,7 @@ jobs:
 
     steps:
       - name: Checkout build repository
-        uses: actions/checkout@7
+        uses: actions/checkout@v7
        
       # Clone to a short physical path.
       # Git and Python must see the repository on the same drive.
