@@ -97,7 +97,7 @@ jobs:
           Write-Host "Generator: $env:CMAKE_GENERATOR"
           Write-Host "GGML_VULKAN: $env:GGML_VULKAN"
 
-      - name: Build pywhispercpp 1.5.2
+      - name: Build pywhispercpp 1.5.1
         shell: pwsh
         run: |
           python -m pip wheel `
@@ -105,7 +105,7 @@ jobs:
             --no-build-isolation `
             --no-binary=pywhispercpp `
             --wheel-dir dist `
-            "pywhispercpp=1.5.2" `
+            "pywhispercpp==1.5.1" `
             --verbose
 
           if ($LASTEXITCODE -ne 0) {
