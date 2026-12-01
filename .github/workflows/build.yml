@@ -49,28 +49,6 @@ jobs:
             throw "Git clone failed"
           }
 
-          $setup = Join-Path $source "setup.py"
-          $lines = Get-Content $setup
-
-          $matches = Select-String -Path $setup -Pattern `
-            'def repair_wheel|repairwheel|next\(.*glob|subprocess\.call'
-
-          if (-not $matches) {
-            throw "Could not locate repair_wheel implementation in setup.py"
-          }
-
-          Write-Host "Found relevant setup.py lines:"
-          foreach ($match in $matches) {
-            $start = [Math]::Max(0, $match.LineNumber - 6)
-            $end = [Math]::Min($lines.Count - 1, $match.LineNumber + 8)
-
-            Write-Host "`n--- Lines $($start + 1)-$($end + 1) ---"
-
-            for ($i = $start; $i -le $end; $i++) {
-              Write-Host ("{0,4}: {1}" -f ($i + 1), $lines[$i])
-            }
-          }
-
           $tag = git -C $source describe --tags --exact-match
 
           if ($LASTEXITCODE -ne 0) {
@@ -97,6 +75,107 @@ jobs:
           Write-Host "Tag: $tag"
 
           git -C $source submodule status
+
+
+      - name: Patch repair_wheel diagnostics
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP "pw\setup.py"
+          $lines = [System.Collections.Generic.List[string]]::new()
+          Get-Content $setup | ForEach-Object { $lines.Add($_) }
+
+          $start = -1
+          $end = -1
+
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^    def repair_wheel\(self\):') {
+              $start = $i
+              continue
+            }
+
+            if ($start -ge 0 -and $lines[$i] -match '^def get_local_version') {
+              $end = $i - 1
+              break
+            }
+          }
+
+          if ($start -lt 0 -or $end -lt $start) {
+            throw "Could not locate repair_wheel method boundaries"
+          }
+
+          $replacement = @'
+          def repair_wheel(self):
+              global dll_folder
+
+              print("dll_folder:", dll_folder)
+
+              dll_path = Path(dll_folder).resolve()
+              print("DLL folder exists:", dll_path.is_dir())
+              print("DLL files:", list(dll_path.glob("*")))
+
+              wheel_candidates = list(
+                  Path(self.dist_dir).glob(f"{self.distribution.get_name()}*.whl")
+              )
+
+              if not wheel_candidates:
+                  raise RuntimeError(f"No original wheel found in {self.dist_dir}")
+
+              wheel_path = wheel_candidates[0].resolve()
+              print("Original wheel:", wheel_path)
+
+              import tempfile
+
+              with tempfile.TemporaryDirectory(prefix="repaired_wheel_") as tmp_dir:
+                  tmp_dir = Path(tmp_dir)
+
+                  result = subprocess.run(
+                      [
+                          "repairwheel",
+                          str(wheel_path),
+                          "-o",
+                          str(tmp_dir),
+                          "-l",
+                          str(dll_path),
+                      ],
+                      capture_output=True,
+                      text=True,
+                  )
+
+                  print("repairwheel exit code:", result.returncode)
+                  print("repairwheel stdout:", result.stdout)
+                  print("repairwheel stderr:", result.stderr)
+
+                  if result.returncode != 0:
+                      raise RuntimeError(
+                          f"repairwheel failed with exit code {result.returncode}"
+                      )
+
+                  repaired_wheels = list(tmp_dir.glob("*.whl"))
+
+                  if not repaired_wheels:
+                      raise RuntimeError(
+                          f"repairwheel produced no wheel in {tmp_dir}"
+                      )
+
+                  repaired_wheel = repaired_wheels[0]
+                  self.copy_file(repaired_wheel, wheel_path)
+                  print("Copied repaired wheel:", wheel_path)
+
+          '@
+
+          $replacementLines = $replacement.TrimEnd() -split "`r?`n"
+
+          $lines.RemoveRange($start, $end - $start + 1)
+          $lines.InsertRange($start, [string[]]$replacementLines)
+
+          [System.IO.File]::WriteAllLines(
+              $setup,
+              $lines,
+              [System.Text.UTF8Encoding]::new($false)
+          )
+
+          Write-Host "Patched repair_wheel() successfully"
+          Get-Content $setup | Select-Object -Skip ($start - 2) -First 55
 
       - name: Set up Python
         uses: actions/setup-python@v7
