@@ -14,14 +14,24 @@ jobs:
 
     env:
       GGML_VULKAN: "1"
-      PYTHON_VERSION: "3.12"
       CMAKE_GENERATOR: Ninja
       CMAKE_BUILD_TYPE: Release
       CMAKE_BUILD_PARALLEL_LEVEL: "4"
 
     steps:
+      # Build from the upstream Git tag, not the PyPI sdist.
+      # This preserves Git metadata required by setuptools-scm.
+      - name: Checkout pywhispercpp v1.5.1
+        uses: actions/checkout@v7
+        with:
+          repository: absadiki/pywhispercpp
+          ref: v1.5.2
+          path: pywhispercpp
+          submodules: recursive
+          fetch-depth: 1
+
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           architecture: x64
@@ -31,23 +41,23 @@ jobs:
         with:
           arch: x64
 
-      - name: Install build tools
+      - name: Install build dependencies
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install setuptools wheel cmake ninja
 
-          Write-Host "Python:"
+          python -m pip install `
+            "setuptools>=42" `
+            wheel `
+            ninja `
+            "cmake>=3.12" `
+            repairwheel `
+            "setuptools-scm>=8"
+
           python --version
-
-          Write-Host "Compiler:"
-          where.exe cl
-
-          Write-Host "CMake:"
           cmake --version
-
-          Write-Host "Ninja:"
           ninja --version
+          python -m pip show setuptools-scm
 
       - name: Install Vulkan SDK
         shell: pwsh
@@ -58,9 +68,11 @@ jobs:
             -Uri "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan_sdk.exe" `
             -OutFile $installer
 
-          $process = Start-Process -FilePath $installer `
+          $process = Start-Process `
+            -FilePath $installer `
             -ArgumentList "--accept-licenses --default-answer --confirm-command install" `
-            -Wait -PassThru
+            -Wait `
+            -PassThru
 
           if ($process.ExitCode -ne 0) {
             throw "Vulkan SDK installation failed: $($process.ExitCode)"
@@ -93,43 +105,106 @@ jobs:
             throw "Vulkan library not found"
           }
 
-          Write-Host "Vulkan SDK verified"
+          if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+            throw "MSVC compiler not found"
+          }
+
+          if (-not (Get-Command ninja.exe -ErrorAction SilentlyContinue)) {
+            throw "Ninja not found"
+          }
+
+          Write-Host "Vulkan SDK: $env:VULKAN_SDK"
+          Write-Host "Compiler: $(Get-Command cl.exe | Select-Object -ExpandProperty Source)"
           Write-Host "Generator: $env:CMAKE_GENERATOR"
           Write-Host "GGML_VULKAN: $env:GGML_VULKAN"
 
-      - name: Build pywhispercpp 1.5.1
+      - name: Verify source version
+        working-directory: pywhispercpp
         shell: pwsh
         run: |
+          git describe --tags --exact-match
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Checkout is not an exact Git tag"
+          }
+
+          $version = git describe --tags --exact-match
+          if ($version -ne "v1.5.2") {
+            throw "Unexpected source version: $version"
+          }
+
+          if (-not (Test-Path "whisper.cpp\CMakeLists.txt")) {
+            throw "whisper.cpp submodule is missing"
+          }
+
+          if (-not (Test-Path "pybind11\CMakeLists.txt")) {
+            throw "pybind11 submodule is missing"
+          }
+
+      - name: Build pywhispercpp wheel
+        working-directory: pywhispercpp
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ..\dist | Out-Null
+
           python -m pip wheel `
             --no-deps `
             --no-build-isolation `
-            --no-binary=pywhispercpp `
-            --wheel-dir dist `
-            "pywhispercpp==1.5.1" `
+            --wheel-dir ..\dist `
+            . `
             --verbose
 
           if ($LASTEXITCODE -ne 0) {
             throw "pywhispercpp build failed"
           }
 
-      - name: Verify wheel
+      - name: Verify wheel and Vulkan configuration
         shell: pwsh
         run: |
-          $wheel = Get-ChildItem dist\*.whl
+          $wheels = @(Get-ChildItem dist\*.whl)
 
-          if (-not $wheel) {
-            throw "Wheel was not produced"
+          if ($wheels.Count -ne 1) {
+            throw "Expected exactly one wheel, found $($wheels.Count)"
           }
 
-          Write-Host "Built wheel:"
-          $wheel | ForEach-Object { Write-Host $_.Name }
+          $wheel = $wheels[0]
+          Write-Host "Built wheel: $($wheel.Name)"
 
-          python -c "import zipfile,glob; z=zipfile.ZipFile(glob.glob('dist/*.whl')[0]); p=[n for n in z.namelist() if n.endswith('.pyd')]; print('Native extensions:',p); assert p, 'No native extension in wheel'"
+          if ($wheel.Name -notmatch "pywhispercpp-1\.5\.2-cp312-cp312-win_amd64") {
+            throw "Unexpected wheel name: $($wheel.Name)"
+          }
+
+          $cacheFiles = @(
+            Get-ChildItem pywhispercpp\build -Filter CMakeCache.txt -Recurse
+          )
+
+          if ($cacheFiles.Count -eq 0) {
+            throw "CMakeCache.txt not found"
+          }
+
+          $vulkanEnabled = $false
+
+          foreach ($cache in $cacheFiles) {
+            Write-Host "Checking $($cache.FullName)"
+
+            $content = Get-Content $cache.FullName -Raw
+
+            if ($content -match "GGML_VULKAN:BOOL=(ON|1)") {
+              $vulkanEnabled = $true
+              break
+            }
+          }
+
+          if (-not $vulkanEnabled) {
+            throw "GGML_VULKAN is not enabled in CMake cache"
+          }
+
+          python -c "import zipfile,glob; z=zipfile.ZipFile(glob.glob('dist/*.whl')[0]); names=z.namelist(); print('\n'.join(n for n in names if n.endswith(('.pyd','.dll')))); assert any(n.endswith('.pyd') for n in names), 'Missing Python extension'; assert any(n.lower().endswith('whisper.dll') for n in names), 'Missing whisper.dll'"
 
       - name: Upload Vulkan wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pywhispercpp-vulkan-win-amd64-py312
           path: dist/*.whl
           if-no-files-found: error
-          retention-days: 330
+          retention-days: 300
