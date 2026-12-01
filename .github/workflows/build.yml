@@ -1,4 +1,3 @@
-
 name: Build pywhispercpp Vulkan
 
 on:
@@ -21,7 +20,7 @@ jobs:
     steps:
       # Build from the upstream Git tag, not the PyPI sdist.
       # This preserves Git metadata required by setuptools-scm.
-      - name: Checkout pywhispercpp v1.5.1
+      - name: Checkout pywhispercpp v1.5.2
         uses: actions/checkout@v7
         with:
           repository: absadiki/pywhispercpp
@@ -149,16 +148,24 @@ jobs:
           }
 
       - name: Build pywhispercpp wheel
-        working-directory: pywhispercpp
         shell: pwsh
         run: |
-          Set-Location W:\
-          New-Item -ItemType Directory -Force ..\dist | Out-Null
+          Set-Location W:\pywhispercpp
+
+          if (-not (Test-Path "pyproject.toml")) {
+            throw "pyproject.toml not found in W:\pywhispercpp"
+          }
+
+          New-Item -ItemType Directory -Force W:\dist | Out-Null
+
+          Write-Host "Build directory: $(Get-Location)"
+          Write-Host "Project files:"
+          Get-ChildItem -Name
 
           python -m pip wheel `
             --no-deps `
             --no-build-isolation `
-            --wheel-dir ..\dist `
+            --wheel-dir W:\dist `
             . `
             --verbose
 
