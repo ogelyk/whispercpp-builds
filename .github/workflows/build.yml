@@ -278,10 +278,41 @@ jobs:
 
           Write-Host "GGML_VULKAN is enabled."
 
-          # Verify packaged native binaries.
+                    # Verify packaged native binaries.
           $env:WHEEL_PATH = $wheel.FullName
 
-          python -c "import os,zipfile; z=zipfile.ZipFile(os.environ['WHEEL_PATH']); names=z.namelist(); print('\n'.join(n for n in names if n.endswith(('.pyd','.dll')))); assert any(n.endswith('.pyd') for n in names), 'Missing Python extension'; assert any(n.lower().endswith('whisper.dll') for n in names), 'Missing whisper.dll'"
+          @'
+          import os
+          import zipfile
+
+          wheel = os.environ["WHEEL_PATH"]
+
+          with zipfile.ZipFile(wheel) as z:
+              names = z.namelist()
+              basenames = [n.rsplit("/", 1)[-1].lower() for n in names]
+
+          print("Packaged native binaries:")
+          print("\n".join(
+              n for n in names
+              if n.lower().endswith((".pyd", ".dll"))
+          ))
+
+          assert any(n.endswith(".pyd") for n in basenames), \
+              "Missing Python extension"
+
+          assert any(
+              n == "whisper.dll"
+              or (n.startswith("whisper-") and n.endswith(".dll"))
+              for n in basenames
+          ), "Missing whisper DLL"
+
+          assert any(
+              n.startswith("ggml-vulkan-") and n.endswith(".dll")
+              for n in basenames
+          ), "Missing Vulkan backend DLL"
+
+          print("Native binaries verification passed.")
+          '@ | python -
 
           if ($LASTEXITCODE -ne 0) {
             throw "Wheel contents verification failed"
