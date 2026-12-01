@@ -9,24 +9,45 @@ permissions:
 
 jobs:
   build:
-    name: Windows x64 / Vulkan
-    runs-on: windows-latest
+    name: Windows x64 / Python 3.12 / Vulkan
+    runs-on: windows-2025
 
     env:
       GGML_VULKAN: "1"
       PYTHON_VERSION: "3.12"
+      CMAKE_GENERATOR: Ninja
+      CMAKE_BUILD_TYPE: Release
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
 
     steps:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
       - name: Install build tools
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install setuptools wheel cmake ninja repairwheel
+          python -m pip install setuptools wheel cmake ninja
+
+          Write-Host "Python:"
+          python --version
+
+          Write-Host "Compiler:"
+          where.exe cl
+
+          Write-Host "CMake:"
+          cmake --version
+
+          Write-Host "Ninja:"
+          ninja --version
 
       - name: Install Vulkan SDK
         shell: pwsh
@@ -37,43 +58,73 @@ jobs:
             -Uri "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan_sdk.exe" `
             -OutFile $installer
 
-          Start-Process -FilePath $installer `
+          $process = Start-Process -FilePath $installer `
             -ArgumentList "--accept-licenses --default-answer --confirm-command install" `
-            -Wait `
-            -NoNewWindow
+            -Wait -PassThru
+
+          if ($process.ExitCode -ne 0) {
+            throw "Vulkan SDK installation failed: $($process.ExitCode)"
+          }
 
           $sdk = Get-ChildItem "C:\VulkanSDK" -Directory |
             Sort-Object Name -Descending |
             Select-Object -First 1
 
           if (-not $sdk) {
-            throw "Vulkan SDK installation failed"
+            throw "Vulkan SDK directory not found"
           }
 
-          "VULKAN_SDK=$($sdk.FullName)" | Out-File $env:GITHUB_ENV -Append
-          "$($sdk.FullName)\Bin" | Out-File $env:GITHUB_PATH -Append
+          "VULKAN_SDK=$($sdk.FullName)" |
+            Out-File $env:GITHUB_ENV -Append
+
+          "$($sdk.FullName)\Bin" |
+            Out-File $env:GITHUB_PATH -Append
 
           Write-Host "Vulkan SDK: $($sdk.FullName)"
+
+      - name: Verify build environment
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:VULKAN_SDK\Include\vulkan\vulkan.h")) {
+            throw "Vulkan headers not found"
+          }
+
+          if (-not (Test-Path "$env:VULKAN_SDK\Lib\vulkan-1.lib")) {
+            throw "Vulkan library not found"
+          }
+
+          Write-Host "Vulkan SDK verified"
+          Write-Host "Generator: $env:CMAKE_GENERATOR"
+          Write-Host "GGML_VULKAN: $env:GGML_VULKAN"
 
       - name: Build latest pywhispercpp 1.x
         shell: pwsh
         run: |
           python -m pip wheel `
             --no-deps `
+            --no-build-isolation `
             --no-binary=pywhispercpp `
             --wheel-dir dist `
-            "pywhispercpp>=1.5,<2"
+            "pywhispercpp>=1.5,<2" `
+            --verbose
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "pywhispercpp build failed"
+          }
 
       - name: Verify wheel
         shell: pwsh
         run: |
-          $wheel = Get-ChildItem dist\pywhispercpp*.whl
+          $wheel = Get-ChildItem dist\*.whl
 
           if (-not $wheel) {
             throw "Wheel was not produced"
           }
 
-          Write-Host "Built wheel: $($wheel.Name)"
+          Write-Host "Built wheel:"
+          $wheel | ForEach-Object { Write-Host $_.Name }
+
+          python -c "import zipfile,glob; z=zipfile.ZipFile(glob.glob('dist/*.whl')[0]); p=[n for n in z.namelist() if n.endswith('.pyd')]; print('Native extensions:',p); assert p, 'No native extension in wheel'"
 
       - name: Upload Vulkan wheel
         uses: actions/upload-artifact@v4
@@ -81,4 +132,4 @@ jobs:
           name: pywhispercpp-vulkan-win-amd64-py312
           path: dist/*.whl
           if-no-files-found: error
-          retention-days: 365
+          retention-days: 330
