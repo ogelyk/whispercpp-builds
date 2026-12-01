@@ -49,6 +49,71 @@ jobs:
             throw "Git clone failed"
           }
 
+          $setup = Join-Path $source "setup.py"
+
+          $content = [IO.File]::ReadAllText($setup)
+
+          $old = @'
+          wheel_path = next(Path(self.dist_dir).glob(f"{self.distribution.get_name()}*.whl"))
+          # Create a temporary directory for the repaired wheel
+          import tempfile
+          with tempfile.TemporaryDirectory(prefix='repaired_wheel_') as tmp_dir:
+              tmp_dir = Path(tmp_dir)
+              subprocess.call(['repairwheel', wheel_path, '-o', tmp_dir, '-l', dll_folder])
+              print("Repaired wheel: ", *tmp_dir.glob('*.whl'))
+              # We need to glob as repairwheel may change the name of the wheel
+              # on linux from pywhispercpp-1.2.0-cp312-cp312-linux_aarch64.whl
+              #            to pywhispercpp-1.2.0-cp312-cp312-manylinux_2_34_aarch64.whl
+              repaired_wheel = next(tmp_dir.glob("*.whl"))
+              self.copy_file(repaired_wheel, wheel_path)
+          '@
+
+          $new = @'
+          wheel_candidates = list(Path(self.dist_dir).glob(f"{self.distribution.get_name()}*.whl"))
+          if not wheel_candidates:
+              raise RuntimeError(f"No original wheel found in {self.dist_dir}")
+
+           wheel_path = wheel_candidates[0]
+
+          import tempfile
+          with tempfile.TemporaryDirectory(prefix='repaired_wheel_') as tmp_dir:
+              tmp_dir = Path(tmp_dir)
+
+              dll_path = Path(dll_folder).resolve()
+              print(f"Repair input wheel: {wheel_path.resolve()}")
+              print(f"Repair DLL folder: {dll_path}")
+              print(f"DLL folder exists: {dll_path.is_dir()}")
+              print("DLL files:", *dll_path.glob('*'))
+
+              result = subprocess.run(
+                  ['repairwheel', str(wheel_path), '-o', str(tmp_dir), '-l', str(dll_path)],
+                  capture_output=True,
+                  text=True
+              )
+
+            print("repairwheel exit code:", result.returncode)
+            print("repairwheel stdout:", result.stdout)
+            print("repairwheel stderr:", result.stderr)
+
+            if result.returncode != 0:
+                raise RuntimeError(f"repairwheel failed with exit code {result.returncode}")
+
+            repaired_wheels = list(tmp_dir.glob("*.whl"))
+            if not repaired_wheels:
+                raise RuntimeError(f"repairwheel produced no wheel in {tmp_dir}")
+
+            repaired_wheel = repaired_wheels[0]
+            self.copy_file(repaired_wheel, wheel_path)
+            print(f"Copied repaired wheel to: {wheel_path}")
+          '@
+
+           if (-not $content.Contains($old)) {
+              throw "Could not find expected repair_wheel code in setup.py; source may differ"
+           }
+
+           $content = $content.Replace($old, $new)
+           [IO.File]::WriteAllText($setup, $content, [Text.UTF8Encoding]::new($false))
+
           $tag = git -C $source describe --tags --exact-match
 
           if ($LASTEXITCODE -ne 0) {
